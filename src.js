@@ -37,7 +37,12 @@ const ROW_DESKS=[{screen:'code',props:['coffee','plant']},{screen:'chart',props:
 const desked=(x,z,wood)=>({x:x+.6,z:z+.1,sit:[x,z-.1,Math.PI],dx:x,dz:z,scr:wood?[x-.05,.838,z-.794,0,{rx:-.28,w:.32,h:.2}]:[x-.05,1.035,z-.7915,0]});
 // Beyond the 36 fixed seats the office grows extra desk rows so adding an employee always has a free desk+chair.
 // Enough rows to seat every saved agent, plus one spare so the next hire never runs out (adding reloads the page).
-const savedAgents=await fetch('/api/machine/agents').then(r=>r.ok?r.json():null).then(d=>d?.agents).catch(()=>null);
+// Helpers the office hired for a split (server-side, temporary) sit at free desks beside the saved agents and leave
+// again when their part is done; syncRemote reloads the page when that set changes, so they appear and vanish.
+const roster=await fetch('/api/machine/agents').then(r=>r.ok?r.json():null).catch(()=>null);
+const tempAgents=(Array.isArray(roster?.temps)?roster.temps:[]).filter(a=>Number.isInteger(a?.slot));
+let tempSig=roster?.tempSig??'';
+const savedAgents=roster?.agents?[...roster.agents,...tempAgents]:tempAgents.length?[...BUILTIN.map(b=>({id:b.id,builtin:true})),...tempAgents]:null;
 const BASE_SEATS=36,EXTRA_ROW_Z=k=>10.2+3.8*(k+1);
 let extraRows=Math.max(0,Math.ceil((Math.max(-1,...(savedAgents||[]).filter(a=>!a.builtin&&Number.isInteger(a.slot)).map(a=>a.slot))+1-BASE_SEATS)/6));
 while(BASE_SEATS+extraRows*6<=(savedAgents?savedAgents.length:BUILTIN.length)&&extraRows<20)extraRows++;
@@ -58,7 +63,7 @@ const agents=(savedAgents||BUILTIN.map(b=>({id:b.id,builtin:true}))).map(v=>{
   if(v.builtin){if(!b)return null;const at=SLOTS[BUILTIN.indexOf(b)];return {...b,name:v.name||b.name,role:v.role??b.role,desc:v.desc||'',team:v.team||BUILTIN_TEAM[b.id],level:v.level,builtin:true,slot:BUILTIN.indexOf(b),door:at.door,x:at.x,z:at.z,sit:at.sit}}
   const at=SLOTS[v.slot];if(!at)return null;
   const preset=LOOKS[v.preset]?v.preset:'dev',seed=[...v.id].reduce((h,c)=>h*31+c.charCodeAt(0)|0,7)>>>0;
-  return {id:v.id,name:v.name,role:v.role||'',desc:v.desc||'',color:v.color??0x9aa3b5,preset,slot:v.slot,x:at.x,z:at.z,door:at.door,sit:at.sit,team:v.team||v.role||'Khác',level:v.level,
+  return {id:v.id,name:v.name,role:v.role||'',desc:v.desc||'',color:v.color??0x9aa3b5,preset,slot:v.slot,x:at.x,z:at.z,door:at.door,sit:at.sit,team:v.team||v.role||'Khác',level:v.level,temp:!!v.temp,
     look:{...PRESETS[preset],top:v.color??PRESETS[preset].top,seed:seed%97}};
 }).filter(Boolean);
 // Custom agents at the 5 stand-still desks move to free desks in the added rows, where they walk around like the others
@@ -166,10 +171,12 @@ const modelOptions=`<option value="auto">✨ Tự chọn</option>${['claude','co
 const effortOptions=`<option value="auto">✨ Tự chọn</option>${Object.entries(EFFORTS).map(([k,v])=>`<option value="${k}">${v}</option>`).join('')}`;
 // What each agent may use (machine config): {engine, models, maxEffort}
 const aiOf=id=>({engine:engineOf(id),...machine?.agentAI?.[id]});
-const team=()=>agents.map(a=>({id:a.id,name:a.name,role:a.role,desc:a.desc,team:teamOf(a),level:levelOf(a),ai:aiOf(a.id)}));
+// Hired helpers are left out: the Director plans for the real staff, and a helper only ever gets a part of a split
+const team=()=>agents.filter(a=>!a.temp).map(a=>({id:a.id,name:a.name,role:a.role,desc:a.desc,team:teamOf(a),level:levelOf(a),ai:aiOf(a.id)}));
 const taskEl=document.getElementById('task'),$=id=>document.getElementById(id);
 const hex=c=>'#'+c.toString(16).padStart(6,'0'),clock=d=>d.toLocaleTimeString('vi-VN',{hour:'2-digit',minute:'2-digit'});
-const agentOf=id=>agents.find(a=>a.id===id)||{id,name:id,role:'',color:0x9aa3b5};
+// A task's own agent may already have left (a hired helper that went home), so the task's stored name stands in
+const agentOf=(id,name)=>agents.find(a=>a.id===id)||{id,name:name||id,role:'',color:0x9aa3b5};
 function allJobs(){return [...sim,...remote].sort((a,b)=>b.created-a.created)}
 const fromServer=t=>({key:'m'+t.id,rid:t.id,remote:true,agent:t.agent,text:t.text,priority:t.priority,status:t.status,steps:t.steps||0,activity:t.activity,started:t.started?new Date(t.started):null,result:t.result,error:t.error,created:new Date(t.created),finished:t.finished?new Date(t.finished):null,durationMs:t.durationMs,turns:t.turns,costUsd:t.costUsd,cwd:t.cwd,mode:t.mode,host:t.host,engine:t.engine||'claude',web:!!t.web,siteLabels:t.siteLabels||[],fileNames:t.fileNames||[],kind:t.kind,wf:t.wf!=null?'m'+t.wf:null,wfTitle:t.wfTitle,stepTitle:t.stepTitle,model:t.model,effort:t.effort,modelWhy:t.modelWhy,asks:t.asks||0,perms:t.perms||[],todos:t.todos||[],changesN:t.changesN??t.changes?.length??0,outFiles:t.outFiles||[],tokens:t.tokens||null,undone:t.undone||null,vcs:t.vcs||null,asking:!!t.asking,deps:(t.deps||[]).map(id=>'m'+id),question:t.question||null,clarify:t.clarify||[],designs:t.designs||[],designFrom:t.designFrom,rework:t.rework||null,origin:t.origin??null,progress:t.status==='done'?100:Math.min(92,8+(t.steps||0)*9)});
 function selectAgent(id){selected=agentOf(id);$('profile-name').textContent=selected.name;$('profile-role').textContent=[selected.role,`${LEVELS[levelOf(selected)]} · đội ${teamOf(selected)}`].filter(Boolean).join(' · ');$('profile-desc').textContent=selected.desc||'';$('profile-desc').title=selected.desc||'';$('agentDel').classList.toggle('hidden',selected.id==='director');$('profile-icon').style.background=hex(selected.color);$('profile-icon').textContent=selected.name[0];agents.forEach(a=>a.ring.material.opacity=a.id===id?.95:0);document.querySelectorAll('.tag').forEach((e,i)=>e.classList.toggle('selected',agents[i].id===id));document.querySelectorAll('#avatars [data-agent]').forEach(e=>e.classList.toggle('on',e.dataset.agent===id));renderProfile();renderRunNote()}
@@ -197,11 +204,11 @@ function renderRunNote(){
 }
 // The agent's question with its options and a box for the user's own answer
 // Tool calls waiting for the user's permission (Claude Code asks through the page)
-const permBox=j=>(j.perms||[]).map(p=>`<div class="qbox permbox"><b>🔐 ${escapeHTML(agentOf(j.agent).name)} xin phép: ${escapeHTML(p.desc)}</b>${p.detail?`<pre>${escapeHTML(p.detail)}</pre>`:''}<div class="qopts"><button class="qopt ok" data-perm="${j.key}|${p.id}|1">✓ Cho phép</button><button class="qopt" data-perm="${j.key}|${p.id}|2" title="Không hỏi lại ${escapeHTML(p.ruleLabel)} trong việc này">✓ Luôn cho phép</button><button class="qopt no" data-perm="${j.key}|${p.id}|0">✕ Từ chối</button></div></div>`).join('');
+const permBox=j=>(j.perms||[]).map(p=>`<div class="qbox permbox"><b>🔐 ${escapeHTML(agentOf(j.agent,j.name).name)} xin phép: ${escapeHTML(p.desc)}</b>${p.detail?`<pre>${escapeHTML(p.detail)}</pre>`:''}<div class="qopts"><button class="qopt ok" data-perm="${j.key}|${p.id}|1">✓ Cho phép</button><button class="qopt" data-perm="${j.key}|${p.id}|2" title="Không hỏi lại ${escapeHTML(p.ruleLabel)} trong việc này">✓ Luôn cho phép</button><button class="qopt no" data-perm="${j.key}|${p.id}|0">✕ Từ chối</button></div></div>`).join('');
 const todoTag=j=>{const l=todosOf(j.todos,j.status);return l.length?` · ☑ ${l.filter(x=>x.status==='completed').length}/${l.length}`:''};
 // Login asked by a web task: username/password go to this computer only (saved like the logins in Máy cá nhân)
 const SKIP_LOGIN='Không có tài khoản, hãy làm phần có thể làm được mà không cần đăng nhập rồi báo lại.';
-const loginBox=j=>{const a=agentOf(j.agent),q=j.question||{};return `<div class="qbox loginbox" data-qjob="${j.key}"><b>🔑 ${escapeHTML(a.name)} cần tài khoản đăng nhập</b><p>${escapeHTML(q.host||'')}${q.error?` · <span class="lerr">${escapeHTML(q.error)}</span>`:''}</p>
+const loginBox=j=>{const a=agentOf(j.agent,j.name),q=j.question||{};return `<div class="qbox loginbox" data-qjob="${j.key}"><b>🔑 ${escapeHTML(a.name)} cần tài khoản đăng nhập</b><p>${escapeHTML(q.host||'')}${q.error?` · <span class="lerr">${escapeHTML(q.error)}</span>`:''}</p>
   <div class="lgrid"><input data-keep="lu-${j.key}" data-login-user placeholder="Tên đăng nhập" autocomplete="off" value="${escapeHTML(q.username||'')}">${pwField(`data-keep="lp-${j.key}" data-login-pass placeholder="Mật khẩu"`)}</div>
   <label class="lsave"><input type="checkbox" data-keep="ls-${j.key}" data-login-save checked> Lưu tài khoản này để dùng lại cho ${escapeHTML(q.host||'trang này')}</label>
   <div class="qopts"><button class="qopt ok" data-login="${j.key}">🔑 Đăng nhập & làm tiếp</button><button class="qopt" data-answer="${j.key}" data-pv-answer="${escapeHTML(SKIP_LOGIN)}" data-text="${escapeHTML(SKIP_LOGIN)}">Bỏ qua</button></div><small class="lnote">Mật khẩu chỉ lưu trên máy này; Claude không nhìn thấy, trình duyệt tự điền khi đăng nhập.</small></div>`};
@@ -209,17 +216,17 @@ async function submitLogin(box,j){
   if(!box||!j)return;const v=s=>box.querySelector(s),username=v('[data-login-user]').value.trim(),password=v('[data-login-pass]').value;
   if(!username||!password){toast('Nhập tên đăng nhập và mật khẩu');(username?v('[data-login-pass]'):v('[data-login-user]')).focus();return}
   box.classList.add('busy');
-  try{await machineApi(`/tasks/${j.rid}/login`,{method:'POST',body:JSON.stringify({username,password,save:v('[data-login-save]').checked})});say(j.agent,'🔑 Cảm ơn, tôi đăng nhập và làm tiếp',6000);toast(agentOf(j.agent).name+' đang đăng nhập và làm tiếp');syncRemote()}
+  try{await machineApi(`/tasks/${j.rid}/login`,{method:'POST',body:JSON.stringify({username,password,save:v('[data-login-save]').checked})});say(j.agent,'🔑 Cảm ơn, tôi đăng nhập và làm tiếp',6000);toast(agentOf(j.agent,j.name).name+' đang đăng nhập và làm tiếp');syncRemote()}
   catch(e){box.classList.remove('busy');toast(e.message)}
 }
-const qbox=j=>{if(j.question?.kind==='login')return loginBox(j);const a=agentOf(j.agent),q=j.question||{};return `<div class="qbox" data-qjob="${j.key}"><b>❓ ${escapeHTML(a.name)} cần bạn trả lời</b><p>${escapeHTML(q.q||'')}</p>
+const qbox=j=>{if(j.question?.kind==='login')return loginBox(j);const a=agentOf(j.agent,j.name),q=j.question||{};return `<div class="qbox" data-qjob="${j.key}"><b>❓ ${escapeHTML(a.name)} cần bạn trả lời</b><p>${escapeHTML(q.q||'')}</p>
   ${(q.options||[]).length?`<div class="qopts">${optionButtons(j.key,q.options,`data-answer="${j.key}" data-text`)}</div>`:''}
   <div class="qfree${fillOf(j.key)?' filling':''}"><input data-keep="ans-${j.key}" data-answer-input="${j.key}" maxlength="4000" placeholder="${escapeHTML(fillPlaceholder(j.key,'Hoặc tự nhập câu trả lời / thông tin bổ sung… (/ chọn skill)'))}"><button data-answer-send="${j.key}">Gửi</button></div></div>`};
 // Send what was typed in a question box (with the picked "Nhập …" option in front, if any)
 function sendTyped(key){const j=allJobs().find(j=>j.key===key),el=document.querySelector(`[data-answer-input="${key}"]`),text=composeAnswer(key,el?.value);
   if(text===null){toast('Nhập thông tin vào ô bên dưới rồi bấm Gửi');el?.focus();return}if(!text)return;answerJob(j,text)}
 function card(j){
-  const a=agentOf(j.agent),live=GROUP[j.status]==='running',where=j.remote?`<span class="where" title="${escapeHTML(j.cwd||'')}">${j.web?'🌐':'💻'} ${escapeHTML(j.host||'Máy cá nhân')} · ${j.engine==='codex'?'Codex':'Claude'}</span>`:'<span class="where">🎲 Mô phỏng</span>';
+  const a=agentOf(j.agent,j.name),live=GROUP[j.status]==='running',where=j.remote?`<span class="where" title="${escapeHTML(j.cwd||'')}">${j.web?'🌐':'💻'} ${escapeHTML(j.host||'Máy cá nhân')} · ${j.engine==='codex'?'Codex':'Claude'}</span>`:'<span class="where">🎲 Mô phỏng</span>';
   let mid='';
   if(j.status==='waiting')mid=qbox(j)+(j.remote?`<button class="ghost stop" data-cancel="${j.rid}">■ Dừng</button>`:'');
   // answering a follow-up: the result stays on the card, with a line saying the agent is answering
@@ -236,7 +243,7 @@ function wfCard(group){
   const plan=group.find(j=>j.kind==='plan')||group[0],steps=group.filter(j=>j.kind!=='plan').sort((a,b)=>(a.order??a.rid??0)-(b.order??b.rid??0));
   const done=steps.filter(j=>j.status==='done').length,bad=steps.some(j=>GROUP[j.status]==='error')||GROUP[plan.status]==='error',live=group.some(j=>GROUP[j.status]==='running');
   const st=bad?'error':live?'running':'done',label=bad?'Có bước lỗi':live?(steps.length?`${done}/${steps.length} bước`:'Đang lập kế hoạch'):'Hoàn thành';
-  const row=(j,i)=>{const a=agentOf(j.agent),wait=j.status==='queued'&&j.activity;
+  const row=(j,i)=>{const a=agentOf(j.agent,j.name),wait=j.status==='queued'&&j.activity;
     return `<div class="wfrow st-${j.status}${j.rework?' sentback':''}" data-job="${j.key}"><span class="wfnum">${i}</span><span class="tagdot" style="background:${hex(a.color)}"></span><div class="wfinfo"><b>${escapeHTML(a.name)}</b> · ${escapeHTML(j.stepTitle||'')}${modelTag(j)}<small>${GROUP[j.status]==='running'?escapeHTML(wait?j.activity:j.remote?(j.activity||'Đang xử lý…'):j.progress+'%'):GROUP[j.status]==='error'?escapeHTML(j.error||''):j.status==='done'?(j.rework?`↩ Trả lại ${escapeHTML(j.rework.to.join(', '))} để sửa`:'✓ Xong'+(j.finished?' lúc '+clock(j.finished):'')):''}</small></div><span class="badge ${GROUP[j.status]==='running'?'running':j.status==='done'?'done':'error'}">${wait?'Chờ':STATUS[j.status]}</span>${GROUP[j.status]==='error'?`<button class="linkbtn" data-retry="${j.key}">Thử lại</button>`:''}</div>`};
   const last=[...steps].reverse().find(j=>j.status==='done'),allDone=steps.length&&done===steps.length;
   return `<div class="job wf st-${st}"><div class="jobhead"><span class="wficon">🔀</span><b>${escapeHTML(plan.wfTitle||'Luồng công việc')}</b><span class="where">${plan.remote?'💻 Máy':'🎲 Mô phỏng'}</span><span class="badge ${st}">${label}</span>${live?'':`<button class="delbtn" data-del="${plan.key}" title="Xóa cả luồng công việc">🗑</button>`}</div><div class="jobtext">${escapeHTML(plan.text)}</div>
@@ -300,21 +307,21 @@ function drawBoard(){
       const depth=new Map(),dep=j=>{if(depth.has(j.key))return depth.get(j.key);depth.set(j.key,0);const d=Math.max(0,...(j.deps||[]).map(k=>{const p=steps.find(s=>s.key===k);return p?dep(p)+1:0}));depth.set(j.key,d);return d};
       steps.forEach(dep);const cols=Math.max(...depth.values())+1,rows=steps.slice(0,9),rowH=Math.min(38,330/rows.length),gx=330,gw=420;
       txt('Bước · người phụ trách',22,80,{size:14,color:'#9fb0d8',bold:true});for(let c=0;c<cols;c++)txt('Giai đoạn '+(c+1),gx+c*gw/cols+6,80,{size:13,color:'#9fb0d8'});
-      rows.forEach((j,i)=>{const a=agentOf(j.agent),y=96+i*rowH,c=depth.get(j.key);
+      rows.forEach((j,i)=>{const a=agentOf(j.agent,j.name),y=96+i*rowH,c=depth.get(j.key);
         txt(`${i+1}. ${a.name} (${LEVELS[levelOf(a)]})`,22,y+rowH*.45,{size:14,bold:true,max:300});txt(j.stepTitle||'',22,y+rowH*.85,{size:12,color:'#aab6d6',max:300});
         x.fillStyle='#1d2a52';x.fillRect(gx,y+4,gw,rowH-10);x.fillStyle=j.status==='done'?'#4ade80':GROUP[j.status]==='error'?'#f87171':teamColor(teamOf(a));
         x.fillRect(gx+c*gw/cols+3,y+6,gw/cols-6,rowH-14)});
       const done=steps.filter(j=>j.status==='done').length,pct=done/steps.length,cx=880,cy=150;
       x.lineWidth=22;x.strokeStyle='#22305e';x.beginPath();x.arc(cx,cy,62,0,7);x.stroke();x.strokeStyle='#4ade80';x.beginPath();x.arc(cx,cy,62,-Math.PI/2,-Math.PI/2+pct*Math.PI*2);x.stroke();
       txt(Math.round(pct*100)+'%',cx-28,cy+8,{size:26,bold:true});txt(`${done}/${steps.length} bước xong`,cx-58,cy+96,{size:14,color:'#9fb0d8'});
-      const byTeam={};for(const j of steps){const t=teamOf(agentOf(j.agent));byTeam[t]=(byTeam[t]||0)+1}
+      const byTeam={};for(const j of steps){const t=teamOf(agentOf(j.agent,j.name));byTeam[t]=(byTeam[t]||0)+1}
       txt('Phân bổ theo đội',790,290,{size:14,bold:true,color:'#ffd29a'});Object.entries(byTeam).slice(0,5).forEach(([t,n],i)=>{x.fillStyle=teamColor(t);x.fillRect(790,302+i*28,n/steps.length*200,18);txt(`${t} · ${n}`,795+n/steps.length*200,316+i*28,{size:13})});
     }
   }else{
     // report: what each team has done and has in hand
     txt('📊 BÁO CÁO CÔNG VIỆC',22,34,{size:22,bold:true,color:'#ffd29a'});txt(new Date().toLocaleString('vi-VN'),760,34,{size:16,color:'#9fb0d8'});
     const teams={};for(const a of agents)teams[teamOf(a)]={done:0,run:0,err:0,n:(teams[teamOf(a)]?.n||0)+1};
-    for(const j of jobs){const t=teamOf(agentOf(j.agent));if(!teams[t])continue;if(j.status==='done')teams[t].done++;else if(GROUP[j.status]==='running')teams[t].run++;else teams[t].err++}
+    for(const j of jobs){const t=teamOf(agentOf(j.agent,j.name));if(!teams[t])continue;if(j.status==='done')teams[t].done++;else if(GROUP[j.status]==='running')teams[t].run++;else teams[t].err++}
     const list=Object.entries(teams),max=Math.max(1,...list.map(([,v])=>v.done+v.run+v.err)),bw=Math.min(96,820/list.length);
     list.forEach(([t,v],i)=>{const bx=60+i*(bw+14),base=370,k=250/max;let y=base;
       for(const [n,c] of [[v.done,'#4ade80'],[v.run,'#fbbf24'],[v.err,'#f87171']]){x.fillStyle=c;x.fillRect(bx,y-n*k,bw,n*k);y-=n*k}
@@ -361,11 +368,11 @@ const seenStatus=new Map(),seenPerm=new Set();let watching=false;setTimeout(()=>
 function watchJobs(){
   if(!watching)return;
   for(const j of allJobs()){
-    for(const p of j.perms||[])if(!seenPerm.has(p.id)){seenPerm.add(p.id);say(j.agent,`🔐 Xin phép: ${cut(p.desc,80)}`,15000);toast(`🔐 ${agentOf(j.agent).name} cần bạn cho phép: ${cut(p.desc,70)}`)}
+    for(const p of j.perms||[])if(!seenPerm.has(p.id)){seenPerm.add(p.id);say(j.agent,`🔐 Xin phép: ${cut(p.desc,80)}`,15000);toast(`🔐 ${agentOf(j.agent,j.name).name} cần bạn cho phép: ${cut(p.desc,70)}`)}
     const prev=seenStatus.get(j.key);if(prev===j.status)continue;seenStatus.set(j.key,j.status);
     if(j.status==='running')say(j.agent,`📥 Tiếp nhận: ${cut(j.stepTitle||j.text,70)}`,9000);
     else if(j.status==='error')say(j.agent,'⚠ Tôi gặp lỗi, cần xem lại',9000);
-    else if(j.status==='waiting'){say(j.agent,`❓ ${cut(j.question?.q||'Tôi cần thêm thông tin',90)}`,20000);toast(`❓ ${agentOf(j.agent).name} cần bạn trả lời một câu hỏi`);
+    else if(j.status==='waiting'){say(j.agent,`❓ ${cut(j.question?.q||'Tôi cần thêm thông tin',90)}`,20000);toast(`❓ ${agentOf(j.agent,j.name).name} cần bạn trả lời một câu hỏi`);
       // show the answer box; take the cursor there only when the user is not typing somewhere else
       if(!pv.isOpen()){const i=document.querySelector(`[data-qjob="${j.key}"] [data-login-user]`)||document.querySelector(`[data-answer-input="${j.key}"]`),a=document.activeElement;if(i){i.scrollIntoView({block:'nearest',behavior:'smooth'});if(!a||a===document.body)i.focus({preventScroll:true})}}}
     else if(j.status==='done'&&prev)announceDone(j);
@@ -415,22 +422,25 @@ const start=(j,failRate)=>Object.assign(j,{status:'running',progress:0,failAt:Ma
 // Real tasks: poll the machine fast while something runs, slowly otherwise; toast on status changes
 async function syncRemote(){
   clearTimeout(syncTimer);
-  try{const {tasks}=await machineApi('/tasks');remote=tasks.map(fromServer);
-    for(const j of remote){const p=prevStatus.get(j.key),a=agentOf(j.agent);if(p&&p!==j.status){if(j.status==='done')toast(`✓ ${a.name} đã hoàn thành nhiệm vụ trên máy`);else if(j.status==='error')toast(`⚠ ${a.name} gặp lỗi khi xử lý trên máy`)}prevStatus.set(j.key,j.status)}
+  try{const got=await machineApi('/tasks'),{tasks}=got;
+    // the office took on or let go a helper agent: reload so its desk and character appear or disappear
+    if(got.tempSig!=null&&got.tempSig!==tempSig){tempSig=got.tempSig;location.reload();return}
+    remote=tasks.map(fromServer);
+    for(const j of remote){const p=prevStatus.get(j.key),a=agentOf(j.agent,j.name);if(p&&p!==j.status){if(j.status==='done')toast(`✓ ${a.name} đã hoàn thành nhiệm vụ trên máy`);else if(j.status==='error')toast(`⚠ ${a.name} gặp lỗi khi xử lý trên máy`)}prevStatus.set(j.key,j.status)}
     updateStats()}catch{}
   syncTimer=setTimeout(syncRemote,remote.some(j=>GROUP[j.status]==='running')?1500:8000);
 }
 // Progress popup (click a character, its label or a result card)
 const cancelJob=async j=>{try{await machineApi(`/tasks/${j.rid}/cancel`,{method:'POST'});toast('Đã yêu cầu dừng nhiệm vụ');syncRemote()}catch(e){toast(e.message)}};
 // Follow-up question on a finished machine task: same conversation, no need to explain the task again
-const askJob=async(j,text)=>{try{await machineApi(`/tasks/${j.rid}/ask`,{method:'POST',body:JSON.stringify({text})});toast(agentOf(j.agent).name+' đang trả lời câu hỏi thêm');syncRemote()}catch(e){toast(e.message);throw e}};
-const retryJob=async j=>{try{if(j.remote){await machineApi(`/tasks/${j.rid}/retry`,{method:'POST'});syncRemote()}else{start(j,.08);if(j.wf)for(const x of sim)if(x.wf===j.wf&&x.blockedBy)Object.assign(x,{status:'queued',error:null,finished:null,blockedBy:null});updateStats()}toast(agentOf(j.agent).name+' đang thử lại nhiệm vụ')}catch(e){toast(e.message)}};
+const askJob=async(j,text)=>{try{await machineApi(`/tasks/${j.rid}/ask`,{method:'POST',body:JSON.stringify({text})});toast(agentOf(j.agent,j.name).name+' đang trả lời câu hỏi thêm');syncRemote()}catch(e){toast(e.message);throw e}};
+const retryJob=async j=>{try{if(j.remote){await machineApi(`/tasks/${j.rid}/retry`,{method:'POST'});syncRemote()}else{start(j,.08);if(j.wf)for(const x of sim)if(x.wf===j.wf&&x.blockedBy)Object.assign(x,{status:'queued',error:null,finished:null,blockedBy:null});updateStats()}toast(agentOf(j.agent,j.name).name+' đang thử lại nhiệm vụ')}catch(e){toast(e.message)}};
 // Answer a permission prompt: mode 1 allow, 2 always allow (in this task), 0 deny
 const permJob=async(j,pid,mode)=>{try{await machineApi(`/tasks/${j.rid}/perm/${pid}/answer`,{method:'POST',body:JSON.stringify({allow:mode>0,always:mode===2})});toast(mode?'✓ Đã cho phép':'⛔ Đã từ chối');syncRemote()}catch(e){toast(e.message)}};
 var pv=createProgressView({toast,onPerm:permJob,loginBox,onLogin:(j,box)=>submitLogin(box,j),agentOf,allJobs,machineApi,md,esc:escapeHTML,hex,STATUS,GROUP,onCancel:cancelJob,onRetry:retryJob,onAsk:askJob,onSkill:el=>skillMenu.openFor(el),onAnswer:(j,t)=>answerJob(j,t),
   onDesignMark:async(j,body)=>{try{await machineApi(`/tasks/${j.rid}/designs`,{method:'POST',body:JSON.stringify(body)});syncRemote()}catch(e){toast(e.message)}},
   onDesignHandoff:j=>{const fe=agents.find(a=>teamOf(a)==='Frontend'&&levelOf(a)!=='leader'&&!busyAgent(a.id))||agents.find(a=>teamOf(a)==='Frontend')||selected;
-    setDesignFrom(j);selectAgent(fe.id);if(!taskEl.value.trim())taskEl.value=`Code giao diện theo các ảnh thiết kế đã chọn (của ${agentOf(j.agent).name}): `;taskEl.focus();toast(`🎨 Việc tiếp theo sẽ code theo ${designFrom.n} ảnh thiết kế`)},onAssign:id=>{selectAgent(id);taskEl.focus()}});
+    setDesignFrom(j);selectAgent(fe.id);if(!taskEl.value.trim())taskEl.value=`Code giao diện theo các ảnh thiết kế đã chọn (của ${agentOf(j.agent,j.name).name}): `;taskEl.focus();toast(`🎨 Việc tiếp theo sẽ code theo ${designFrom.n} ảnh thiết kế`)},onAssign:id=>{selectAgent(id);taskEl.focus()}});
 function openAgent(id){selectAgent(id);pv.open(id)}
 const machineUI=initMachineConnect({toast,onStatus:s=>{machine=s;renderRunNote()},getTeams:()=>[...new Set(agents.map(teamOf))],getAgents:()=>agents.map(a=>({id:a.id,name:a.name,team:teamOf(a),color:a.color,engine:engineOf(a.id)})),onQuota:q=>{quotaNow=q;renderProfile()}});
 $('useApp').onchange=e=>{useApp=e.target.checked;try{localStorage.setItem('office-use-app',useApp?'1':'0')}catch{}renderRunNote()};
@@ -492,7 +502,7 @@ dz.addEventListener('drop',e=>{dragN=0;taskEl.classList.remove('dropping');if(!e
 // A design task's marked images handed over to the next task given (chip under the task box, ✕ to drop)
 let designFrom=null;
 function setDesignFrom(j){
-  designFrom=j?{rid:j.rid,n:j.designs.filter(d=>d.marked).length,by:agentOf(j.agent).name}:null;
+  designFrom=j?{rid:j.rid,n:j.designs.filter(d=>d.marked).length,by:agentOf(j.agent,j.name).name}:null;
   document.getElementById('designChip')?.remove();
   if(designFrom){const c=document.createElement('span');c.id='designChip';c.className='chip ok';c.innerHTML=`<i>🎨</i><b>Code theo ${designFrom.n} ảnh thiết kế của ${escapeHTML(designFrom.by)}</b><button class="chip-x" title="Bỏ">✕</button>`;
     c.querySelector('button').onclick=()=>setDesignFrom(null);document.getElementById('attachList').before(c)}
@@ -526,7 +536,7 @@ async function answerJob(j,text){
   try{
     if(j.remote){await machineApi(`/tasks/${j.rid}/answer`,{method:'POST',body:JSON.stringify({text})});syncRemote()}
     else{(j.clarify||=[]).push({q:j.question?.q,answer:text});Object.assign(j,{status:'running',question:null,asked:true,text:`${j.text} (${text})`,failAt:j.failAt!=null&&j.failAt<=j.progress+5?null:j.failAt});updateStats()}
-    say(j.agent,'👍 Đã rõ, tôi làm tiếp',6000);toast(agentOf(j.agent).name+' đang tiếp tục với câu trả lời của bạn');
+    say(j.agent,'👍 Đã rõ, tôi làm tiếp',6000);toast(agentOf(j.agent,j.name).name+' đang tiếp tục với câu trả lời của bạn');
   }catch(e){toast(e.message)}
 }
 document.addEventListener('keydown',e=>{if(e.key==='Enter'&&e.target.matches?.('[data-login-user],[data-login-pass]')){e.preventDefault();const box=e.target.closest('.loginbox');return submitLogin(box,allJobs().find(j=>j.key===box?.dataset.qjob))}});
@@ -558,7 +568,7 @@ function simRework(j){
   let order=Math.max(0,...sim.filter(x=>x.wf===j.wf).map(x=>x.order??0));
   const reason=j.agent==='qa'?'Phát hiện 2 lỗi: nút gửi không phản hồi trên mobile, thiếu thông báo khi nhập sai.':'Chưa đạt tiêu chí: phần đầu trang chưa nổi bật, màu chưa đúng nhận diện thương hiệu.';
   const step=(src,over)=>({key:'s'+(++simId),wf:j.wf,kind:'step',order:++order,agent:src.agent,model:src.model,effort:src.effort,modelWhy:src.modelWhy,priority:src.priority,created:new Date(),status:'queued',progress:0,...over});
-  const fixes=ins.map(d=>step(d,{stepTitle:d.stepTitle.replace(/ · sửa lại$/,'')+' · sửa lại',text:`Sửa theo yêu cầu của ${agentOf(j.agent).name}: ${reason}`,deps:[j.key],origin:d.origin||d.key}));
+  const fixes=ins.map(d=>step(d,{stepTitle:d.stepTitle.replace(/ · sửa lại$/,'')+' · sửa lại',text:`Sửa theo yêu cầu của ${agentOf(j.agent,j.name).name}: ${reason}`,deps:[j.key],origin:d.origin||d.key}));
   const again=step(j,{stepTitle:j.stepTitle+' · vòng 2',text:j.text,deps:fixes.map(f=>f.key),round:2,origin:j.origin||j.key});
   sim.unshift(...fixes,again);
   // steps already waiting for the reviewer (or for what was fixed) now wait for the new versions
@@ -577,7 +587,7 @@ setInterval(()=>{let changed=false;
     const bad=deps.find(d=>!d||GROUP[d.status]==='error');
     if(bad){Object.assign(j,{status:'cancelled',blockedBy:bad?.key||'?',error:`Dừng vì bước trước chưa xong: ${bad?agentOf(bad.agent).name:''}`,finished:new Date()});changed=true}
     else{const w=deps.filter(d=>d.status!=='done');if(w.length)j.activity='Chờ '+w.map(d=>agentOf(d.agent).name).join(', ')+' hoàn thành';else{start(j,.1);j.activity=null;changed=true}}}
-  for(const j of [...sim]){if(j.status!=='running')continue;changed=true;j.progress=Math.min(100,j.progress+Math.ceil(Math.random()*8));const a=agentOf(j.agent);
+  for(const j of [...sim]){if(j.status!=='running')continue;changed=true;j.progress=Math.min(100,j.progress+Math.ceil(Math.random()*8));const a=agentOf(j.agent,j.name);
   if(!j.asked&&j.kind!=='step'&&j.progress>=30&&String(j.text).trim().split(/\s+/).length<6){Object.assign(j,{status:'waiting',asked:true,question:{q:`Yêu cầu "${j.text}" hơi ngắn: bạn muốn kết quả theo hướng nào?`,options:['Bản ngắn gọn, làm nhanh','Bản đầy đủ, chi tiết','Làm theo chuẩn đang dùng trong dự án']}});continue}
   if(j.failAt!==null&&j.progress>=j.failAt){j.progress=j.failAt;j.status='error';j.error=ERRORS[Math.random()*ERRORS.length|0];j.finished=new Date();toast(`⚠ ${a.name} gặp lỗi khi xử lý nhiệm vụ`)}
   else if(j.progress>=100){j.status='done';j.finished=new Date();if(j.kind==='plan')simPlanDone(j);else if(simRework(j)){toast(`↩ ${a.name} trả lại cho ${j.rework.to.join(', ')} để sửa`);continue}else j.result=simResult(a);toast(`✓ ${a.name} đã hoàn thành nhiệm vụ`)}}
@@ -635,6 +645,8 @@ initCodexConnect({toast,onChange:()=>machineUI.refresh()});
 const googleUI=initGoogleConnect({toast});
 // ---------- Manage agents: add (up to 12 desks), edit name/role/description, delete (not the Director) ----------
 function freeSlot(){const used=new Set(agents.map(a=>a.slot));return SLOT_ORDER.find(i=>!used.has(i))??-1}
+// The real staff only: hired helpers are the office's own and must never be written into the user's agent list
+const staff=()=>agents.filter(a=>!a.temp);
 const agentRecord=a=>({...(a.builtin?{id:a.id,builtin:true}:{id:a.id,color:a.color,preset:a.preset,slot:a.slot}),name:a.name,role:a.role,desc:a.desc,team:teamOf(a),level:levelOf(a)});
 const saveAgents=list=>machineApi('/agents',{method:'POST',body:JSON.stringify({agents:normalizeLeaders(list)})});
 // AI part of the agent form: Claude / Codex / both, the models it may use and its highest reasoning effort
@@ -677,6 +689,7 @@ async function savePhone(id,form){
 }
 const agentForm=document.createElement('div');agentForm.className='modal hidden';document.getElementById('app').appendChild(agentForm);
 function openAgentForm(a){
+  if(a?.temp){toast(`${a.name} là trợ lý tạm thời của văn phòng: tự rời đi khi xong phần việc, không sửa hay xóa được`);return}
   if(!a&&freeSlot()<0){toast(`Văn phòng đã đủ ${SLOTS.length} chỗ ngồi: xóa bớt agent để thêm mới`);return}
   const looks=Object.entries(LOOKS).map(([k,v])=>`<option value="${k}" ${(a?.preset||'dev')===k?'selected':''}>${v}</option>`).join('');
   agentForm.innerHTML=`<form class="guide claude-box agent-form"><button type="button" class="close" data-close>✕</button><div class="panel-kicker">${a?'SỬA AGENT':'THÊM AGENT MỚI'}</div><h2>${a?escapeHTML(a.name):'Agent mới'}</h2>
@@ -712,8 +725,8 @@ function openAgentForm(a){
     if(vals.level==='leader')for(const x of agents)if(x!==a&&teamOf(x)===vals.team&&levelOf(x)==='leader')x.level='senior';
     const look=a?.builtin?{}:{preset:f.preset,color:parseInt(f.color.slice(1),16)};
     let list,reload=!a;
-    if(a){reload=!a.builtin&&(look.preset!==a.preset||look.color!==a.color);list=agents.map(x=>agentRecord(x===a?{...x,...vals,...look}:x))}
-    else{const id='a'+Date.now().toString(36);list=[...agents.map(agentRecord),{id,...vals,...look,slot:freeSlot()}]}
+    if(a){reload=!a.builtin&&(look.preset!==a.preset||look.color!==a.color);list=staff().map(x=>agentRecord(x===a?{...x,...vals,...look}:x))}
+    else{const id='a'+Date.now().toString(36);list=[...staff().map(agentRecord),{id,...vals,...look,slot:freeSlot()}]}
     btn.disabled=true;
     try{await saveAgents(list);await saveAI(a?.id||list.at(-1).id,form);await savePhone(a?.id||list.at(-1).id,form)}catch(err){toast(err.message);btn.disabled=false;return}
     if(reload){try{localStorage.setItem('office-select',a?.id||list.at(-1).id);if(!a)localStorage.setItem('office-new',list.at(-1).id)}catch{}location.reload();return}
@@ -725,7 +738,7 @@ $('agentEdit').onclick=()=>openAgentForm(selected);
 $('agentDel').onclick=async()=>{
   const a=selected;if(a.id==='director')return;
   if(!confirm(`Xóa agent "${a.name}"? Các việc cũ của agent vẫn được giữ.`))return;
-  try{await saveAgents(agents.filter(x=>x!==a).map(agentRecord));location.reload()}catch(err){toast(err.message)}
+  try{await saveAgents(staff().filter(x=>x!==a).map(agentRecord));location.reload()}catch(err){toast(err.message)}
 };
 try{const k=localStorage.getItem('office-select');if(k){localStorage.removeItem('office-select');if(agents.some(a=>a.id===k))selectAgent(k)}}catch{}
 // the agent just added gets up for a first walk right away

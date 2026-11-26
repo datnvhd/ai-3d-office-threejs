@@ -92,8 +92,9 @@ export function ruleSteps(text,owner,team){
   // a video request goes to the team's video agent (team "Video"), with the facts and script first and a check after
   const vid=team.find(a=>/^video/i.test(teamOf(a)));
   const video=!!vid&&/(video|clip|tiktok|reels|shorts|\bmp4\b)/.test(t);
-  // Step tasks repeat the whole request, so only coding steps may climb to Opus on its keywords
-  const modelFor=(agent,task)=>{const m=pickModel(task);return m.model===LATEST.opus&&!['frontend','backend'].includes(agent)?{model:LATEST.sonnet,effort:null}:m};
+  // Step tasks repeat the whole request, so a keyword hit on Opus is kept for every thinking role (dev, data, research,
+  // qa, review and custom agents); only image design is held at Sonnet since it never needs Opus reasoning.
+  const modelFor=(agent,task)=>{const m=pickModel(task);return m.model===LATEST.opus&&agent==='designer'?{model:LATEST.sonnet,effort:null}:m};
   const s=[];const add=(agent,title,task,after=[])=>{if(has(agent))s.push({key:'s'+(s.length+1),agent,title,task,...modelFor(agent,task),why:'Chọn theo từ khóa',after:after.filter(k=>s.some(x=>x.key===k))});return 's'+s.length};
 
   const creative=/(to tinh|lang man|valentine|crush|nguoi yeu|ky niem|sinh nhat|chuc mung|tri an|20\/11|8\/3|cam on|dong vien|tang (ban|em|anh|co|thay|me|bo))/.test(t);
@@ -309,18 +310,22 @@ export function splitKind(text){
   const s=String(text||'');if(DEV_RE.test(s))return null;
   return Object.keys(SPLIT_KINDS).find(k=>SPLIT_KINDS[k].re.test(s))||null;
 }
-// Prompt part for a step that may split: mates = the other members of its team [{name, level}], max = most parts
-export function splitGuide(mates,max,kind='qa'){
+// Prompt part for a step that may split: mates = the other members of its team [{name, level}], max = most parts,
+// hire = how many temporary juniors the office may take on when the team has fewer hands than parts
+export function splitGuide(mates,max,kind='qa',hire=0){
   const K=SPLIT_KINDS[kind]||SPLIT_KINDS.qa,ex=K.example;
+  const hands=mates.length
+    ? `đội của bạn còn ${mates.length} người (${mates.map(m=>`${m.name} · ${LEVELS[m.level]||m.level}`).join(', ')})${hire?`, và văn phòng tuyển thêm được tối đa ${hire} trợ lý tạm thời nữa nếu bạn chia nhiều phần hơn`:''}`
+    : `đội của bạn chưa có ai khác, nhưng văn phòng tự tuyển được tối đa ${hire} trợ lý tạm thời làm cấp dưới của bạn (dùng đúng công cụ AI của bạn), và giải thể ngay khi phần việc xong`;
   return `
-CHIA VIỆC CHẠY SONG SONG: đội của bạn còn ${mates.length} người (${mates.map(m=>`${m.name} · ${LEVELS[m.level]||m.level}`).join(', ')}). Nếu bước này là ${K.when} thì ĐỪNG tự làm hết; chia cho cả đội làm cùng lúc:
+CHIA VIỆC CHẠY SONG SONG: ${hands}. Nếu bước này là ${K.when} thì ĐỪNG tự làm hết; chia ra làm cùng lúc:
 1. ${K.how}, chia thành 2–${max} phần có khối lượng gần bằng nhau. Các phần phải làm độc lập: ${K.indep}.
 2. Việc chung mà mọi phần đều cần (${K.first}) thì làm xong TRƯỚC khi chia, để các phần dùng lại.
 3. Trả lời ngắn cách chia và lý do, rồi đặt ở CUỐI CÙNG (sau phần "Kết quả:") đúng một khối:
 \`\`\`split
 {"parts":[{"title":"${ex.title}","task":"${ex.task}"}],"merge":"${ex.merge}"}
 \`\`\`
-"task" của mỗi phần phải tự đủ để người nhận làm ngay, không cần hỏi lại (người nhận không thấy cuộc trao đổi của bạn). Hệ thống giao mỗi phần cho một đồng đội, rồi giao lại cho bạn bước tổng hợp trong chính phiên làm việc này. ${K.small} thì tự làm luôn, không chia.
+"task" của mỗi phần phải tự đủ để người nhận làm ngay, không cần hỏi lại (người nhận không thấy cuộc trao đổi của bạn). Hệ thống giao mỗi phần cho một đồng đội${hire?' hoặc một trợ lý vừa tuyển':''}, rồi giao lại cho bạn bước tổng hợp trong chính phiên làm việc này. ${K.small} thì tự làm luôn, không chia.
 `;
 }
 // What a part is told after its own task: it runs next to its teammates, and how it must answer

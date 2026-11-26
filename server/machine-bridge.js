@@ -24,11 +24,14 @@ import {createTunnel} from './tunnel.js';
 import {loadSkills,publicSkills,skillRefs,skillPrompt,skillsAvailablePrompt,importSkills,removeSkill,PERSONAL_DIR} from './skills.js';
 import {randomBytes} from 'node:crypto';
 import {fileURLToPath,pathToFileURL} from 'node:url';
-import {ruleSteps,planPrompt,parsePlan,MODELS,LATEST,EFFORTS,modelId,modelLabel,pickModel,MAX_REWORK,reworkGuide,parseRework,LEVELS,teamOf,levelOf,MAX_CLARIFY,QUESTION_GUIDE,parseQuestion,parseLooseQuestion,parsePlanQuestion,fitModel,TIER,sameTier,engineOfModel,enginesOf,ENGINE_NAMES,MAX_SPLIT,splitGuide,parseSplit,splitKind,partNote,mergeTask,SPLIT_KINDS} from '../workflow-plan.js';
+import {ruleSteps,planPrompt,parsePlan,MODELS,LATEST,EFFORTS,modelId,modelLabel,pickModel,MAX_REWORK,reworkGuide,parseRework,LEVELS,teamOf,levelOf,MAX_CLARIFY,QUESTION_GUIDE,parseQuestion,parseLooseQuestion,parsePlanQuestion,fitModel,BUILTIN_TEAM,TIER,sameTier,engineOfModel,enginesOf,ENGINE_NAMES,MAX_SPLIT,splitGuide,parseSplit,splitKind,partNote,mergeTask,SPLIT_KINDS} from '../workflow-plan.js';
 // What each level means for the agent doing the work
 const LEVEL_NOTE={leader:'Bạn là Leader của đội: chịu trách nhiệm chất lượng chung, làm và duyệt kỹ, chỉ ra rủi ro.',senior:'Bạn là Senior: xử lý được việc khó, chủ động đề xuất giải pháp tốt.',middle:'Bạn là Middle: làm chắc chắn việc thông thường, hỏi lại khi yêu cầu chưa rõ.',junior:'Bạn là Junior: làm cẩn thận từng bước, nêu rõ chỗ chưa chắc chắn để người có kinh nghiệm xem lại.'};
 
 const AGENTS_FILE=join(STORE_DIR,'agents.json');// the office's agent list (src.js); null = the 7 built-in agents
+// Helpers the office hires on its own to run the parts of a split. Their own file, so the user's agent list above is
+// never rewritten by the office itself; they are let go as soon as their part is finished (sweepTemps).
+const TEMPS_FILE=join(STORE_DIR,'temp-agents.json');
 const CONFIG_FILE=join(STORE_DIR,'machine.json'),TASKS_FILE=join(STORE_DIR,'tasks.json'),SITES_FILE=join(STORE_DIR,'sites.json'),RUNS_DIR=join(STORE_DIR,'runs'),UPLOADS_DIR=join(STORE_DIR,'uploads');
 const MAX_PARALLEL=2,MAX_TURNS=80,WEB_TURNS=100,TASK_TIMEOUT=20*60*1000,WEB_TIMEOUT=60*60*1000,MOBILE_TIMEOUT=45*60*1000,KEEP=200,URGENT_EXTRA=2,MAX_AGENTS=36;
 // Files droppable on the task box: images and PDF are read by the agent from disk; text/Word/PowerPoint are extracted
@@ -945,12 +948,48 @@ Yêu cầu kiểm tra lại của người dùng: ${short(ask.q,500)}`:''}`});
   // parts than mates. Parts run at the same time (up to the parallel limit), then a merge step in the splitter's session.
   const kindOf=t=>(config.splitOff||[]).includes(t.team||'')?null:splitKind(`${t.team||''} ${t.role||''} ${t.agent||''}`);
   const matesOf=t=>{const plan=tasks.find(x=>x.id===t.wf&&x.kind==='plan');const mine=t.team||teamOf({id:t.agent});return (plan?.team||[]).filter(a=>a.id!==t.agent&&teamOf(a)===mine)};
-  const splitMax=t=>Math.min(MAX_SPLIT,Math.max(matesOf(t).length+1,parallel()));
+  // ---------- helpers hired for a split ----------
+  // Most teams are one person, so a step with no teammate could never split. The office then takes on temporary
+  // juniors: a free desk each, the same AI as the leader who hired them, and let go the moment their part is done.
+  let temps=readJson(TEMPS_FILE,[]);
+  const tempSig=()=>temps.map(a=>a.id).join(',');// the office page reloads when this changes, to seat or clear them
+  const saveTemps=()=>writeJson(TEMPS_FILE,temps);
+  const rosterSize=()=>{const s=readJson(AGENTS_FILE,null);return (s?s.length:Object.keys(BUILTIN_TEAM).length)+temps.length};
+  const hireRoom=()=>Math.max(0,Math.min(MAX_SPLIT,MAX_AGENTS-rosterSize()));
+  // Free desks for n helpers: from slot 12 up, past the built-in desks (0–6) and the stand-still ones (7–11, which the
+  // office re-seats anyway). A slot beyond the 36 fixed seats makes the office grow another desk row for it.
+  function freeSlots(n){
+    const used=new Set([...(readJson(AGENTS_FILE,null)||[]).filter(a=>!a.builtin).map(a=>a.slot),...temps.map(a=>a.slot)].filter(Number.isInteger));
+    const out=[];for(let s=12;out.length<n&&s<12+MAX_AGENTS*6;s++)if(!used.has(s))out.push(s);
+    return out;
+  }
+  function hireTemps(t,n){
+    const team=t.team||teamOf({id:t.agent});
+    const hired=freeSlots(Math.min(n,hireRoom())).map((slot,i)=>({
+      id:`h${t.id}x${i+1}`,name:short(`${team} phụ ${i+1}`,40),role:short(`Trợ lý ${team}`,80),
+      desc:`Trợ lý tạm thời của ${t.name}, được tuyển để làm song song một phần của bước "${t.stepTitle||''}". Giải thể ngay khi phần việc xong.`.slice(0,2000),
+      team:short(team,40),level:'junior',slot,color:0x8ea2c6,preset:'dev',temp:true,tempOf:t.agent,wf:t.wf,created:new Date().toISOString()}));
+    if(hired.length){temps.push(...hired);saveTemps()}
+    return hired;
+  }
+  // A helper is let go once no task of its is waiting or running any more (pump calls this after every change)
+  function sweepTemps(){
+    if(!temps.length)return;
+    const busy=new Set(tasks.filter(x=>x.status==='queued'||x.status==='running'||x.status==='waiting').map(x=>x.agent));
+    const keep=temps.filter(a=>busy.has(a.id));
+    if(keep.length!==temps.length){temps=keep;saveTemps()}
+  }
+  sweepTemps();// helpers left behind by a run the server did not finish
+  // The AI a helper works on is the one of the leader who hired it
+  const bossOf=a=>a?.temp?a.tempOf:a?.id;
+  const handsOf=t=>matesOf(t).length+1+hireRoom();
+  const splitMax=t=>Math.min(MAX_SPLIT,Math.max(handsOf(t),parallel()));
   function splitNote(t){
     const kind=kindOf(t);
     if(t.wf==null||t.partOf!=null||t.mergeOf!=null||t.split||t.origin!=null||!kind)return '';
-    const mates=matesOf(t);if(!mates.length)return '';
-    return splitGuide(mates,splitMax(t),kind)+`Máy đang cho chạy tối đa ${parallel()} việc cùng lúc; phần nhiều hơn sẽ chờ tới lượt.
+    const mates=matesOf(t),hire=hireRoom();
+    if(!mates.length&&!hire)return '';
+    return splitGuide(mates,splitMax(t),kind,hire)+`Máy đang cho chạy tối đa ${parallel()} việc cùng lúc; phần nhiều hơn sẽ chờ tới lượt.
 `;
   }
   function checkSplit(t){
@@ -960,11 +999,15 @@ Yêu cầu kiểm tra lại của người dùng: ${short(ask.q,500)}`:''}`});
     const kind=kindOf(t);
     if(t.wf==null||t.partOf!=null||t.mergeOf!=null||t.split||t.origin!=null||!kind){t.result+='\n\n_(Yêu cầu chia việc bị bỏ qua: chỉ bước gốc của đội QA, BA, Research, Data, Marketing trong luồng mới được chia.)_';return}
     const mates=matesOf(t),parts=sp.parts.slice(0,splitMax(t));
-    if(parts.length<2||!mates.length){t.result+='\n\n_(Không chia việc: cần ít nhất 2 phần và 1 đồng đội cùng đội.)_';return}
+    if(parts.length<2){t.result+='\n\n_(Không chia việc: cần ít nhất 2 phần.)_';return}
     const self={id:t.agent,name:t.name,role:t.role,desc:t.desc,team:t.team,level:t.level};
-    const who=[...mates,self],now=new Date().toISOString(),n=parts.length,ids=[];
+    // One pair of hands per part: the teammates, then the agent itself, then helpers hired for the parts left over
+    const who=[...mates,self];
+    if(who.length<parts.length)who.push(...hireTemps(t,parts.length-who.length));
+    if(who.length<2){t.result+='\n\n_(Không chia việc: không có đồng đội và văn phòng đã hết chỗ để tuyển trợ lý.)_';return}
+    const now=new Date().toISOString(),n=parts.length,ids=[];
     parts.forEach((p,i)=>{
-      const m=who[i%who.length],pick=fitModel(aiOf(m.id),{model:t.model,effort:t.effort},engineOf(m.id));
+      const m=who[i%who.length],pick=fitModel(aiOf(bossOf(m)),{model:t.model,effort:t.effort},engineOf(bossOf(m)));
       const x={id:nextId++,kind:'step',wf:t.wf,wfTitle:t.wfTitle,request:t.request,partOf:t.id,partNo:i+1,partCount:n,
         stepTitle:`${t.stepTitle} · phần ${i+1}/${n}${p.title?`: ${p.title}`:''}`,deps:[t.id],planDeps:[t.id],
         agent:m.id,name:m.name,role:m.role,desc:m.desc,team:m.team,level:m.level,priority:t.priority,status:'queued',created:now,
@@ -985,7 +1028,8 @@ ${partNote(kind,i+1,n,t.stepTitle,t.name)}`};
     for(const x of tasks)if(x.wf===t.wf&&x.status==='queued'&&x.partOf!==t.id&&x!==merge){
       const re=l=>l&&l.map(d=>d===t.id?merge.id:d);x.deps=re(x.deps);if(x.planDeps)x.planDeps=re(x.planDeps)}
     t.split={parts:ids,merge:merge.id};
-    t.result+=`\n\n🔀 Đã chia thành ${n} phần chạy song song: ${parts.map((p,i)=>`${who[i%who.length].name} (${p.title||`phần ${i+1}`})`).join(', ')}. ${t.name} tổng hợp khi các phần xong.`;
+    const hired=[...new Set(who.filter(a=>a.temp))];
+    t.result+=`\n\n🔀 Đã chia thành ${n} phần chạy song song: ${parts.map((p,i)=>`${who[i%who.length].name} (${p.title||`phần ${i+1}`})`).join(', ')}.${hired.length?` Văn phòng tuyển thêm ${hired.length} trợ lý tạm thời (${hired.map(a=>a.name).join(', ')}), giải thể ngay khi phần việc xong.`:''} ${t.name} tổng hợp khi các phần xong.`;
   }
   // A workflow step sees the user's original request and the results of the steps it waits for
   // Marked design images a task should follow: from the design task it was handed over from, otherwise from the newest
@@ -1118,6 +1162,7 @@ ${(t.ownBrowser??pickBrowser(config.browser).own)?OWN_BROWSER_GUIDE:'Khi xong vi
     return {waiting};
   }
   function pump(){
+    sweepTemps();// a hired helper with nothing left to do goes home
     let changed=false;
     // oldest first, but fixes for sent-back work and their re-checks go first and may use extra slots, so they start right away
     const order=[...tasks].reverse().sort((a,b)=>(b.urgent?1:0)-(a.urgent?1:0));
@@ -1626,7 +1671,7 @@ ${(t.ownBrowser??pickBrowser(config.browser).own)?OWN_BROWSER_GUIDE:'Khi xong vi
               }}
             saveConfig();return json(res,200,await status(req));
           }
-          if(req.method==='GET'&&path==='/tasks')return json(res,200,{tasks:tasks.map(view)});
+          if(req.method==='GET'&&path==='/tasks')return json(res,200,{tasks:tasks.map(view),tempSig:tempSig()});
           // folder picker: sub-folders of ?path= (drives, home and recent folders when empty)
           if(req.method==='GET'&&path==='/fs'){const p=new URL(req.url,'http://x').searchParams.get('path')||'';return json(res,200,listDirs(p))}
 
@@ -1725,7 +1770,7 @@ ${(t.ownBrowser??pickBrowser(config.browser).own)?OWN_BROWSER_GUIDE:'Khi xong vi
           }
           const skDel=req.method==='DELETE'&&path.match(/^\/skills\/([\w.-]{1,64})$/);
           if(skDel){removeSkill(skDel[1],config.workdir);return json(res,200,{skills:await skillsNow(config.workdir,0)})}
-          if(req.method==='GET'&&path==='/agents')return json(res,200,{agents:readJson(AGENTS_FILE,null)});
+          if(req.method==='GET'&&path==='/agents')return json(res,200,{agents:readJson(AGENTS_FILE,null),temps,tempSig:tempSig()});
           if(req.method==='POST'&&path==='/agents'){
             const list=(await readBody(req)).agents;
             if(!Array.isArray(list)||list.length>MAX_AGENTS)return json(res,400,{error:`Danh sách agent không hợp lệ (tối đa ${MAX_AGENTS}).`});
