@@ -80,8 +80,62 @@ export function pickModel(text){
   return {model:LATEST.sonnet,effort:null};
 }
 
+// ---------- Which agent covers a field ----------
+// The fallback plans with the seven built-in roles, but the office may hold agents the user invented ("Mobile Developer",
+// "DevOps", "SEO Specialist"). Each built-in role carries the words of its field, and an agent's name, role, team and
+// description are scored against them, so a step goes to whoever actually covers that field instead of only to a fixed id.
+const FIELD={
+  director:'dieu phoi quan ly du an director ban dieu hanh scrum master product owner truong phong duyet phe duyet',
+  research:'nghien cuu research tim hieu khao sat so sanh thi truong doi thu tai lieu',
+  frontend:'frontend giao dien ui web react vue angular html css mobile app android ios flutter client',
+  backend:'backend api server database sql csdl devops ha tang he thong xac thuc auth microservice node java php golang endpoint',
+  analyst:'data du lieu phan tich analyst business intelligence bao cao thong ke kpi dashboard doanh thu',
+  designer:'design thiet ke designer do hoa logo icon banner mockup wireframe prototype figma hinh anh',
+  qa:'qa kiem thu test tester chat luong quality automation regression'
+};
+const words=s=>plain(s).split(/[^a-z0-9]+/).filter(w=>w.length>2);
+// How well an agent covers a field. The agent's own id, or a team named after that built-in role, is the strongest
+// signal, so built-in agents always keep their own field. Otherwise: words of the field found in the agent's name, role
+// and team count triple (that is what the user called the job), words found only in the long description count once.
+const MIN_FIELD=3;
+// Words too common to say anything about who should do a job, including the verbs every request is full of
+const STOP=new Set(('cho cua khi mot cac viec lam tren duoc nay voi theo trong cung de co khong nhung hay thi ra vao nguoi can phai moi tat ca sau truoc hon nhat rat kha nhu sao gi day kia nen giup xong '
+  +'viet tao sua xoa them chay doc xem gui nhan ket qua hien ban file code moi cu').split(' ').filter(Boolean));
+const ownWords=a=>new Set([...words(`${a.name||''} ${a.role||''} ${teamOf(a)}`),...words(a.desc||'')].filter(w=>!STOP.has(w)));
+// "test" in a request and "tester" in a role are the same word for this purpose
+const near=(a,b)=>a===b||a.length>=4&&b.length>=4&&(a.startsWith(b)||b.startsWith(a));
+// How many distinct words of the agent's own job (name, role, team, description) the request actually uses
+function reqHits(a,text){
+  const r=[...new Set(words(text).filter(w=>!STOP.has(w)))];let n=0;
+  for(const w of ownWords(a))if(r.some(x=>near(x,w)))n++;
+  return n;
+}
+// An agent is "custom" when neither its id nor its team is one of the seven built-in roles: the keyword branches below
+// know nothing about its field, so it has to be matched against the request itself.
+const isCustom=a=>!BUILTIN_TEAM[a?.id]&&!Object.values(BUILTIN_TEAM).includes(teamOf(a));
+function fieldScore(a,id){
+  if(a.id===id)return 100;
+  if(teamOf(a)===BUILTIN_TEAM[id])return 90;
+  const f=new Set(words(FIELD[id]||id)),hit=src=>new Set(words(src)).size&&[...new Set(words(src))].filter(w=>f.has(w)).length;
+  return 3*hit(`${a.name||''} ${a.role||''} ${teamOf(a)}`)+hit(a.desc||'');
+}
+
 export function ruleSteps(text,owner,team){
-  const t=plain(text),has=id=>team.some(a=>a.id===id||teamOf(a)===BUILTIN_TEAM[id]);
+  const t=plain(text);
+  // the agent that covers a field, or null when nobody in the office does (the step is then left out)
+  const cache=new Map();
+  const fieldAgent=id=>{
+    if(cache.has(id))return cache.get(id);
+    const best=team.map(a=>[a.id,fieldScore(a,id)]).filter(([,n])=>n>=MIN_FIELD).sort((x,y)=>y[1]-x[1])[0];
+    const who=best?best[0]:null;cache.set(id,who);return who;
+  };
+  const me=team.find(a=>a.id===owner);
+  // A specialist the user invented ("Mobile Developer", "DevOps") whose own job the request literally talks about, more
+  // than any built-in role does. The branches below only know the seven built-in fields, so it would be passed over.
+  const hits=new Map(team.map(a=>[a.id,reqHits(a,text)]));
+  const topBuiltin=Math.max(0,...team.filter(a=>!isCustom(a)).map(a=>hits.get(a.id)));
+  const spec=team.filter(a=>isCustom(a)&&hits.get(a.id)>=3&&hits.get(a.id)>topBuiltin).sort((a,b)=>hits.get(b.id)-hits.get(a.id))[0];
+  const isDev=a=>!!a&&['frontend','backend'].some(f=>fieldScore(a,f)>=MIN_FIELD);
   const bug=/\b(bug|fix|loi|sua loi|hong|crash|khong (chay|hoat dong|hien|load))\b/.test(t);
   const ui=/(trang|giao dien|man hinh|page|\bui\b|form|dang nhap|dang ky|login|signup|landing|dashboard|layout|\bnut\b|button|menu|popup|frontend|responsive)/.test(t);
   const be=/(dang nhap|dang ky|login|signup|api|database|co so du lieu|csdl|server|backend|xac thuc|auth|endpoint|luu tru)/.test(t);
@@ -89,13 +143,24 @@ export function ruleSteps(text,owner,team){
   const research=/(nghien cuu|tim hieu|so sanh|khao sat|research|thi truong)/.test(t);
   const design=/(thiet ke|logo|icon|banner|mockup|wireframe|prototype)/.test(t);
   const testOnly=/(test|kiem thu|kiem tra)/.test(t)&&!bug&&!/(tao|xay|lam|viet|dung|phat trien)/.test(t);
+  // Writing tests is QA's own field even though "viết" is a create verb; checked after the feature branches, so a
+  // request to build something that also mentions tests keeps its full design → dev → test flow.
+  const qaWork=!bug&&/(test case|unit test|e2e|kiem thu|test)/.test(t);
   // a video request goes to the team's video agent (team "Video"), with the facts and script first and a check after
   const vid=team.find(a=>/^video/i.test(teamOf(a)));
   const video=!!vid&&/(video|clip|tiktok|reels|shorts|\bmp4\b)/.test(t);
   // Step tasks repeat the whole request, so a keyword hit on Opus is kept for every thinking role (dev, data, research,
   // qa, review and custom agents); only image design is held at Sonnet since it never needs Opus reasoning.
-  const modelFor=(agent,task)=>{const m=pickModel(task);return m.model===LATEST.opus&&agent==='designer'?{model:LATEST.sonnet,effort:null}:m};
-  const s=[];const add=(agent,title,task,after=[])=>{if(has(agent))s.push({key:'s'+(s.length+1),agent,title,task,...modelFor(agent,task),why:'Chọn theo từ khóa',after:after.filter(k=>s.some(x=>x.key===k))});return 's'+s.length};
+  const modelFor=(field,task)=>{const m=pickModel(task);return m.model===LATEST.opus&&field==='designer'?{model:LATEST.sonnet,effort:null}:m};
+  // One step per agent: with few agents several fields can land on the same person (a Fullstack Dev covers frontend and
+  // backend), and every step repeats the whole request, so the second step is dropped and its key points at the first.
+  const s=[];const add=(field,title,task,after=[])=>{
+    const agent=fieldAgent(field);if(!agent)return null;
+    const mine=s.find(x=>x.agent===agent);if(mine)return mine.key;
+    const key='s'+(s.length+1);
+    s.push({key,agent,title,task,...modelFor(field,task),why:'Chọn theo từ khóa',after:[...new Set(after)].filter(k=>s.some(x=>x.key===k))});
+    return key;
+  };
 
   const creative=/(to tinh|lang man|valentine|crush|nguoi yeu|ky niem|sinh nhat|chuc mung|tri an|20\/11|8\/3|cam on|dong vien|tang (ban|em|anh|co|thay|me|bo))/.test(t);
   if(video&&creative){add(vid.id,'Dựng video',text)}
@@ -104,7 +169,8 @@ export function ruleSteps(text,owner,team){
     const v=add(vid.id,'Dựng video',text,[r]);
     add('qa','Kiểm tra video','Kiểm tra video vừa dựng: đọc ảnh khung hình (_frames.png) và kịch bản trong thư mục video-toan của việc này; soát kiến thức toán, chính tả, chữ bị tràn/che, độ khớp lời–hình. Chưa đạt thì trả lại bước dựng video kèm danh sách cần sửa.',[v]);
   }
-  else if(testOnly&&owner==='qa'){add('qa','Kiểm thử',text)}
+  else if(spec){const o=add(spec.id,bug?'Sửa lỗi':'Thực hiện',text);if(isDev(spec))add('qa','Kiểm thử',`Kiểm thử kết quả: ${text}`,[o])}
+  else if(testOnly&&me&&fieldScore(me,'qa')>=MIN_FIELD){add('qa','Kiểm thử',text)}
   else if(bug){
     const devs=[];
     if(ui||owner==='frontend'||!be)devs.push(add('frontend','Sửa lỗi giao diện',`Tìm nguyên nhân và sửa lỗi phía giao diện: ${text}`));
@@ -127,9 +193,15 @@ export function ruleSteps(text,owner,team){
     if(research)first.push(add('research','Nghiên cứu',text));
     if(data)first.push(add('analyst','Phân tích dữ liệu',text,first));
     add('director','Tổng hợp & duyệt','Tổng hợp kết quả các bước trước thành báo cáo cuối cho người dùng.',first);
-  }
+  }else if(qaWork){add('qa','Kiểm thử',text)}
   // Nothing matched: the agent the user picked does it (devs still get a test step)
-  if(!s.length){const o=add(owner,'Thực hiện',text);if(['frontend','backend'].includes(owner))add('qa','Kiểm thử',`Kiểm thử kết quả: ${text}`,[o])}
+  // No branch matched. The work goes to the agent whose own job the request names, if someone fits it better than the
+  // agent the user happened to click; otherwise to that agent. A dev still gets a test step after them.
+  if(!s.length){
+    const fit=[...team].sort((a,b)=>hits.get(b.id)-hits.get(a.id))[0];
+    const who=fit&&hits.get(fit.id)>=2&&hits.get(fit.id)>(hits.get(owner)||0)?fit:me;
+    const o=add(who?.id||owner,'Thực hiện',text);if(isDev(who))add('qa','Kiểm thử',`Kiểm thử kết quả: ${text}`,[o]);
+  }
   const taken=new Set();
   for(const x of s){const kind=/duyệt|tổng hợp/i.test(x.title)?'review':x.model===LATEST.opus?'hard':x.model===LATEST.haiku?'easy':'normal';x.agent=staff(team,x.agent,kind,taken);
     Object.assign(x,fitModel(team.find(a=>a.id===x.agent)?.ai,x))}
@@ -142,10 +214,11 @@ export function planPrompt(text,owner,team){
 Hãy lập LUỒNG CÔNG VIỆC: chia yêu cầu thành các bước, mỗi bước giao cho đúng một agent phù hợp, theo thứ tự phụ thuộc.
 
 Đội ngũ (id · tên · vai trò):
-${team.map(a=>`- ${a.id} · ${a.name} · ${a.role} · đội ${teamOf(a)} · ${LEVELS[levelOf(a)]}${aiLine(a)}${a.desc?` · mô tả: ${String(a.desc).replace(/\s+/g,' ').slice(0,300)}`:''}`).join('\n')}
+${team.map(a=>`- ${a.id} · ${a.name} · ${a.role} · đội ${teamOf(a)} · ${LEVELS[levelOf(a)]}${aiLine(a)}${a.desc?` · mô tả: ${String(a.desc).replace(/\s+/g,' ').slice(0,700)}`:''}`).join('\n')}
 
 Quy tắc:
 - Chỉ dùng các agent liên quan; tối đa ${MAX_STEPS} bước. Việc đơn giản chỉ cần 1–2 bước.
+- GIAO ĐÚNG LĨNH VỰC: mỗi bước giao cho agent mà "vai trò" và "mô tả" phủ đúng lĩnh vực của bước đó, kể cả agent do người dùng tự tạo (ví dụ bước app Android giao cho agent mô tả là lập trình mobile, không giao cho Frontend web; bước hạ tầng/CI giao cho agent DevOps nếu có). Đừng giao việc ngoài lĩnh vực của một agent chỉ vì tên đội nghe quen. Nếu không agent nào phủ lĩnh vực đó, giao cho người gần nhất và ghi rõ trong "why" rằng đây là lựa chọn gần đúng.
 - Mỗi đội có 1 Leader và các cấp Senior, Middle, Junior. Giao bước theo độ khó: khó, kiến trúc, rủi ro cao → Senior (hoặc Leader khi đội không có Senior); việc thông thường → Middle; việc đơn giản, lặp lại → Junior. Bước duyệt/review kết quả của đội giao cho Leader của đội đó. Các bước song song trong cùng đội giao cho những người khác nhau.
 - Nếu yêu cầu quá mơ hồ để lập kế hoạch (không rõ cần làm gì, cho ai, kết quả mong muốn), thay vì kế hoạch hãy trả về đúng một khối JSON {"question":"câu hỏi ngắn","options":["lựa chọn 1","lựa chọn 2","lựa chọn 3"]} để hỏi lại người dùng. Chỉ hỏi khi thật cần; nếu có "Thông tin bổ sung" thì dùng nó để lập kế hoạch.
 - "after" liệt kê key của các bước phải xong trước (chỉ được trỏ tới bước đứng trước). Các bước không phụ thuộc nhau có thể chạy song song.
