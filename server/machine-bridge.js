@@ -24,7 +24,7 @@ import {createTunnel} from './tunnel.js';
 import {loadSkills,publicSkills,skillRefs,skillPrompt,skillsAvailablePrompt,importSkills,removeSkill,PERSONAL_DIR} from './skills.js';
 import {randomBytes} from 'node:crypto';
 import {fileURLToPath,pathToFileURL} from 'node:url';
-import {ruleSteps,planPrompt,parsePlan,MODELS,LATEST,EFFORTS,modelId,modelLabel,pickModel,MAX_REWORK,reworkGuide,parseRework,LEVELS,teamOf,levelOf,MAX_CLARIFY,QUESTION_GUIDE,parseQuestion,parseLooseQuestion,parsePlanQuestion,fitModel,BUILTIN_TEAM,TIER,sameTier,engineOfModel,enginesOf,ENGINE_NAMES,MAX_SPLIT,splitGuide,parseSplit,splitKind,partNote,mergeTask,SPLIT_KINDS} from '../workflow-plan.js';
+import {ruleSteps,planPrompt,parsePlan,MODELS,LATEST,EFFORTS,modelId,modelLabel,pickModel,MAX_REWORK,reworkGuide,parseRework,LEVELS,teamOf,levelOf,MAX_CLARIFY,QUESTION_GUIDE,parseQuestion,parseLooseQuestion,parsePlanQuestion,fitModel,BUILTIN_TEAM,TIER,sameTier,engineOfModel,enginesOf,ENGINE_NAMES,MAX_SPLIT,splitGuide,parseSplit,splitKind,partNote,mergeTask,SPLIT_KINDS,NEXT_GUIDE,parseNext} from '../workflow-plan.js';
 // What each level means for the agent doing the work
 const LEVEL_NOTE={leader:'Bạn là Leader của đội: chịu trách nhiệm chất lượng chung, làm và duyệt kỹ, chỉ ra rủi ro.',senior:'Bạn là Senior: xử lý được việc khó, chủ động đề xuất giải pháp tốt.',middle:'Bạn là Middle: làm chắc chắn việc thông thường, hỏi lại khi yêu cầu chưa rõ.',junior:'Bạn là Junior: làm cẩn thận từng bước, nêu rõ chỗ chưa chắc chắn để người có kinh nghiệm xem lại.'};
 
@@ -708,7 +708,8 @@ ${t.kind==='step'?stepContext(t):''}${isDesign(t)?designGuide(t):designNote(t)}$
 GIỮ DỰ ÁN SẠCH: người dùng không muốn file thừa trong dự án. Chỉ tạo/sửa trong thư mục làm việc những file là một phần của kết quả được yêu cầu (code, cấu hình, dữ liệu hay tài liệu người dùng cần). File phụ để làm việc (script chạy thử, test tạm, dữ liệu trung gian, log, ảnh chụp kiểm tra, ghi chú) phải đặt tên bắt đầu bằng _ai_tmp (ví dụ _ai_tmp_check.py) hoặc để trong thư mục _ai_tmp/; hệ thống tự xóa chúng khi xong việc, cùng các file tạm/log/cache mới sinh ra. Không tạo file .md (báo cáo, tóm tắt, ghi chú, kế hoạch) trừ khi người dùng yêu cầu rõ; viết nội dung đó trong câu trả lời. Trong phần kết quả, liệt kê các file đã tạo hoặc sửa trong dự án.
 Mức ưu tiên: ${t.priority}
 Nhiệm vụ:
-${t.text}`;
+${t.text}
+${t.partOf==null&&t.mergeOf==null?NEXT_GUIDE:''}`;
   }
   // ---------- leftover files ----------
   // Agents are told to keep the project clean and to give their scratch files (test scripts, logs, screenshots, notes)
@@ -800,6 +801,13 @@ Người dùng trả lời: ${x.answer}`).join('\n')}
 
 Tiếp tục làm nhiệm vụ với các thông tin trên.${more}`;
   }
+  // Next steps the agent suggested at the end of its answer: taken out of the result (the page shows them as buttons
+  // over the boxes where more work is given) and replaced on every run, so a stale list never sticks to the task.
+  function checkNext(t){
+    const n=parseNext(t.result);
+    t.next=n?.next?.length?n.next:undefined;
+    if(n)t.result=n.clean||t.result;
+  }
   // A finished run that ends with a question block: the task waits for the user's answer (up to MAX_CLARIFY times)
   function checkQuestion(t){
     if(t.web&&checkLogin(t))return true;
@@ -859,6 +867,7 @@ Tiếp tục làm nhiệm vụ với các thông tin trên.${more}`;
     let qn=question||null;
     // a workflow step asked to check again may send earlier steps back (QA → dev): taken out before the answer is cut
     const rw=answer&&t.kind==='step'&&t.wf!=null?parseRework(answer):null;if(rw)answer=rw.clean;
+    if(answer){const n=parseNext(answer);if(n){answer=n.clean||answer;t.next=n.next.length?n.next:undefined}}
     if(answer&&!qn){const p=parseQuestion(answer)||parseLooseQuestion(answer);if(p){qn={q:p.question,options:p.options};if(p.clean!=null)answer=p.clean||p.question}}
     Object.assign(ask,{question:qn,answer:answer?redact(String(answer).slice(0,20000)):null,error:answer?null:redact(error),finished:new Date().toISOString(),costUsd:cost??null});
     Object.assign(t,{status:'done',asking:false,activity:null,costUsd:cost!=null?(t.costUsd||0)+cost:t.costUsd,turns:turns?(t.turns||0)+turns:t.turns});
@@ -1318,6 +1327,7 @@ ${(t.ownBrowser??pickBrowser(config.browser).own)?OWN_BROWSER_GUIDE:'Khi xong vi
       t.reply=null;
       Object.assign(t,{status:cancelled?'cancelled':ok?'done':'error',finished:new Date().toISOString(),result:ok?redact(String(r.result||'').slice(0,20000)):null,error:ok?null:redact(resultError(r,out,cancelled,taskTimeout(t),+turns)),
         durationMs:before.turns||before.cost||out.timedOut?Date.now()-Date.parse(t.started):r?.duration_ms??(Date.now()-Date.parse(t.started)),turns:r?.num_turns!=null?r.num_turns+before.turns:null,costUsd:r?.total_cost_usd!=null?r.total_cost_usd+before.cost:null,activity:null});
+      if(ok)checkNext(t);
       if(ok&&!checkQuestion(t)&&t.kind==='step'){checkRework(t);checkSplit(t)}
       save();pump();
     });
@@ -1446,6 +1456,7 @@ ${(t.ownBrowser??pickBrowser(config.browser).own)?OWN_BROWSER_GUIDE:'Khi xong vi
       t.reply=null;
       Object.assign(t,{status:cancelled?'cancelled':ok?'done':'error',finished:new Date().toISOString(),result:ok?redact(String(out.message).slice(0,20000)):null,error:ok?null:redact(err),
         durationMs:Date.now()-Date.parse(t.started),turns:turns+before.turns||null,costUsd:null,activity:null});
+      if(ok)checkNext(t);
       if(ok&&!checkQuestion(t)&&t.kind==='step'){checkRework(t);checkSplit(t)}
       save();pump();
     });

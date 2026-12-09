@@ -141,6 +141,7 @@ export function createProgressView({agentOf,allJobs,machineApi,md,esc,hex,STATUS
     return `<div class="section-title">HỎI THÊM <span>${th.length?th.length+' câu':'AI nhớ ngữ cảnh của việc này'}</span></div>${items?`<div class="pv-thread">${items}</div>`:''}
       ${q?`<div class="qbox pv-q-box"><b>❓ ${esc(a.name)} cần bạn trả lời</b><p>${esc(q.q)}</p>${q.options?.length?`<div class="qopts">${optionButtons(j.key+':ask',q.options,'data-pv-ask',esc)}</div>`:''}</div>`:''}
       ${isAsk?permBlock(a,t?.perms||j.perms):''}
+      ${!q&&!isAsk&&(t?.next||j.next)?.length?`<div class="nextsug">${(t?.next||j.next).map(x=>`<button class="nschip" data-pv-next="${esc(x)}" title="Bấm để đưa vào ô hỏi thêm">${esc(x)}</button>`).join('')}</div>`:''}
       ${j.status==='done'||t?.status==='done'||isAsk?`<form class="pv-ask"${q?' data-q':''}><textarea data-keep="ask-${j.key}" rows="2" maxlength="8000" placeholder="${q?esc(fillPlaceholder(j.key+':ask',`Trả lời ${a.name}… (Enter gửi, Shift+Enter xuống dòng, / chọn skill)`)):`Hỏi thêm ${esc(a.name)} về việc này, không cần mô tả lại… (Enter gửi, Shift+Enter xuống dòng, / chọn skill)`}"></textarea><button type="button" class="ghost pv-skill" data-pv-skill title="Chọn skill (hoặc gõ / trong ô)">🧩</button><button class="assign" type="submit"${isAsk?` disabled title="Chờ ${esc(a.name)} trả lời xong câu trước"`:''}>${isAsk?'Đang trả lời…':'Gửi'}</button></form>`:''}`;
   }
   detail.addEventListener('submit',async e=>{
@@ -162,6 +163,8 @@ export function createProgressView({agentOf,allJobs,machineApi,md,esc,hex,STATUS
     const lg=e.target.closest('[data-login]');if(lg){const j=current();if(j&&onLogin){await onLogin(j,lg.closest('.loginbox'));full=null;lastDetail='';tick()}return}
     const pp=e.target.closest('[data-pv-perm]');if(pp){const j=current(),[pid,mode]=pp.dataset.pvPerm.split('|');if(j&&onPerm){pp.closest('.permbox')?.classList.add('busy');await onPerm(j,pid,+mode);full=null;lastDetail='';tick()}return}
     const pk=e.target.closest('[data-pv-ask]');if(pk){const j=current();if(j?.remote&&onAsk)try{await onAsk(j,pk.dataset.pvAsk);full=null;lastDetail='';toBottom=true;tick()}catch{}return}
+    const pn=e.target.closest('[data-pv-next]');
+    if(pn){const ta=detail.querySelector('.pv-ask textarea');if(ta){ta.value=ta.value.trim()?ta.value.replace(/\s+$/,'')+'\n'+pn.dataset.pvNext:pn.dataset.pvNext;ta.focus();ta.setSelectionRange(ta.value.length,ta.value.length)}return}
     const sk=e.target.closest('[data-pv-skill]');if(sk){const ta=sk.closest('form')?.querySelector('textarea');if(ta&&onSkill)onSkill(ta);return}
     const b=e.target.closest('[data-pv]');if(!b)return;
     const act=b.dataset.pv,j=current();

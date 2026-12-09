@@ -421,3 +421,11 @@
 .phone-pick .phone-app{display:flex;gap:8px;margin-top:6px}.phone-pick .phone-app input{flex:1;min-width:0}.phone-pick .phone-app .ghost{padding:9px 12px;font-size:12px}.phone-pick label.off{opacity:.45}
 #appOpt small{color:#94a0b2;font-size:11px;margin-left:4px}
 #appOpt.appopt{margin:-4px 0 8px}#appOpt.appopt .mcheck{margin:0}
+/* Next steps the agent suggested when it finished: buttons over the boxes where more work is given to it */
+.nextsug{display:flex;flex-wrap:wrap;gap:5px;align-items:center;margin:-2px 0 8px}
+.nextsug.hidden{display:none}
+.nslabel{color:#7a8299;font-size:10.5px;font-weight:700;letter-spacing:.02em;width:100%}
+.nschip{max-width:100%;padding:4px 10px;border-radius:13px;border:1px dashed #b9c2d8;background:#f7f9fd;color:#3c4460;font:inherit;font-size:11.5px;text-align:left;cursor:pointer;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.nschip:hover{border-style:solid;border-color:#5b8def;background:#eaf1ff;color:#1d4ed8}
+.pv-ask+.nextsug,.nextsug:last-child{margin-bottom:0}
+.pv-q-box+.nextsug,.nextsug{max-width:100%}

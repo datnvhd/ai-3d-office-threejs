@@ -424,6 +424,26 @@ export function parseSplit(text){
   return {parts,merge:String(j?.merge||'').trim().slice(0,2000),clean:String(text).replace(m[0],'').trim()};
 }
 
+// ---------- Suggesting the next step ----------
+// A finished answer ends with a block of next steps. The page shows them as buttons over the boxes where more work is
+// given to an agent, so the obvious follow-up is one click instead of a sentence the user has to write.
+export const MAX_NEXT=4;
+export const NEXT_GUIDE=`
+GỢI Ý BƯỚC TIẾP THEO: khi đã làm xong (không phải khi hỏi lại), viết phần "Kết quả:" như yêu cầu ở trên, rồi thêm NGAY SAU phần đó đúng một khối (đây là thứ cuối cùng của câu trả lời, không phải một câu hỏi nên không vi phạm luật "đừng kết thúc bằng câu hỏi"):
+\`\`\`next
+{"next":["việc tiếp theo 1","việc tiếp theo 2"]}
+\`\`\`
+2–${MAX_NEXT} việc nên làm NGAY SAU kết quả này, mỗi việc một câu yêu cầu ngắn (tối đa 120 ký tự) mà người dùng có thể giao lại cho bạn làm luôn, viết như lệnh giao việc ("Viết test cho…", "Tối ưu…"). Chỉ gợi ý việc thuộc lĩnh vực của bạn, cụ thể với kết quả vừa làm, và thực sự còn cần làm; không gợi ý việc vừa xong, không gợi ý chung chung kiểu "cải thiện thêm". Nếu đang làm một bước trong luồng công việc, chỉ gợi ý việc chưa có bước nào trong luồng đảm nhiệm. Không còn gì đáng làm tiếp thì bỏ hẳn khối này.
+`;
+// Pulls the block out of an answer: {next:[…], clean} or null. `clean` is the answer without the block, since the
+// suggestions are shown as buttons, not as part of the result the user reads.
+export function parseNext(text){
+  const m=String(text||'').match(/```next\s*([\s\S]*?)```/i);if(!m)return null;
+  let j;try{j=JSON.parse(m[1])}catch{return null}
+  const next=(Array.isArray(j?.next)?j.next:[]).map(x=>String(x).trim().replace(/\s+/g,' ').slice(0,120)).filter(Boolean).slice(0,MAX_NEXT);
+  return {next,clean:String(text).replace(m[0],'').trim()};
+}
+
 // ---------- Teams and levels ----------
 // Every agent belongs to a team (built-in agents: their own) and has a level; each team has exactly one Leader.
 export const LEVELS={leader:'Leader',senior:'Senior',middle:'Middle',junior:'Junior'};
