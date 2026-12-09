@@ -69,7 +69,7 @@ export function fitModel(ai,pick,prefer){
 const aiLine=a=>{const ai=a.ai;if(!ai)return '';const ms=enginesOf(ai).flatMap(e=>allowedModels(ai,e));
   return ` · AI: ${ENGINE_NAMES[ai.engine]||ENGINE_NAMES.claude} · model được dùng: ${ms.join(', ')}${ai.maxEffort?` · effort tối đa: ${ai.maxEffort}`:''}`};
 
-const plain=s=>String(s||'').toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g,'').replace(/đ/g,'d');
+export const plain=s=>String(s||'').toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g,'').replace(/đ/g,'d');
 
 // Keyword pick when no planner judged the task: Opus only for deep reasoning, Haiku for short trivial jobs, Sonnet otherwise.
 // effort null keeps Claude Code's default

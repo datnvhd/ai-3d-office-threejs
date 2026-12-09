@@ -24,7 +24,7 @@ import {createTunnel} from './tunnel.js';
 import {loadSkills,publicSkills,skillRefs,skillPrompt,skillsAvailablePrompt,importSkills,removeSkill,PERSONAL_DIR} from './skills.js';
 import {randomBytes} from 'node:crypto';
 import {fileURLToPath,pathToFileURL} from 'node:url';
-import {ruleSteps,planPrompt,parsePlan,MODELS,LATEST,EFFORTS,modelId,modelLabel,pickModel,MAX_REWORK,reworkGuide,parseRework,LEVELS,teamOf,levelOf,MAX_CLARIFY,QUESTION_GUIDE,parseQuestion,parseLooseQuestion,parsePlanQuestion,fitModel,BUILTIN_TEAM,TIER,sameTier,engineOfModel,enginesOf,ENGINE_NAMES,MAX_SPLIT,splitGuide,parseSplit,splitKind,partNote,mergeTask,SPLIT_KINDS,NEXT_GUIDE,parseNext} from '../workflow-plan.js';
+import {ruleSteps,planPrompt,parsePlan,MODELS,LATEST,EFFORTS,modelId,modelLabel,pickModel,MAX_REWORK,reworkGuide,parseRework,LEVELS,teamOf,levelOf,MAX_CLARIFY,QUESTION_GUIDE,parseQuestion,parseLooseQuestion,parsePlanQuestion,fitModel,BUILTIN_TEAM,TIER,sameTier,engineOfModel,enginesOf,ENGINE_NAMES,MAX_SPLIT,splitGuide,parseSplit,splitKind,partNote,mergeTask,SPLIT_KINDS,NEXT_GUIDE,parseNext,plain} from '../workflow-plan.js';
 // What each level means for the agent doing the work
 const LEVEL_NOTE={leader:'Bạn là Leader của đội: chịu trách nhiệm chất lượng chung, làm và duyệt kỹ, chỉ ra rủi ro.',senior:'Bạn là Senior: xử lý được việc khó, chủ động đề xuất giải pháp tốt.',middle:'Bạn là Middle: làm chắc chắn việc thông thường, hỏi lại khi yêu cầu chưa rõ.',junior:'Bạn là Junior: làm cẩn thận từng bước, nêu rõ chỗ chưa chắc chắn để người có kinh nghiệm xem lại.'};
 
@@ -272,10 +272,23 @@ const TOOLKITS={
   mobile:MOBILE_KIT,// its commands are only given when the working folder is a React Native app (mobile.js)
   phone:{short:'Điện thoại',label:'Kiểm thử app đã cài trên điện thoại Android cắm vào máy (lệnh apptest: đọc màn hình, chạm, gõ, vuốt, chụp ảnh, log crash; không cần mã nguồn)',cmds:['apptest','adb devices']},
   browser:{short:'Trình duyệt',label:'Trình duyệt tự động (Playwright) bật sẵn cho mọi việc của đội',web:true},
+  sys:{short:'Thông tin máy',label:'Đọc cấu hình & trạng thái máy: CPU, RAM, ổ đĩa, GPU, mạng, hệ điều hành (systeminfo, Get-CimInstance, lscpu, df, nvidia-smi…). Chỉ đọc, không đổi cài đặt máy',
+    cmds:['systeminfo','tasklist','Get-CimInstance','Get-ComputerInfo','Get-WmiObject','Get-PhysicalDisk','Get-Volume','Get-Disk','Get-NetAdapter','Get-NetIPConfiguration','Get-ItemProperty',
+      // `wmic` as a whole can start processes, so only its read-only queries are allowed
+      'wmic cpu','wmic memorychip','wmic diskdrive','wmic os get','wmic computersystem','wmic path win32_videocontroller','wmic baseboard','wmic bios',
+      'uname','hostnamectl','sw_vers','lscpu','lsmem','lsblk','lspci','lsusb','free','df','nproc','uptime','vmstat','sensors','dmidecode','system_profiler','ioreg','getconf',
+      // sysctl without -w, ip without link/route changes: the reading halves of two tools that can also set things
+      'sysctl -n','sysctl -a','ip addr','ip route show','ip link show','ifconfig','nvidia-smi','glxinfo']},
   mathvideo:{short:'Video toán',label:'Video toán học: lệnh mathvid (Manim, giọng đọc tiếng Việt, ffmpeg), tự cài lần đầu',cmds:['mathvid']}
 };
 const DEFAULT_TEAM_KITS={Frontend:['files','git','node','test','gh','mobile'],Backend:['files','git','node','python','test','gh'],QA:['files','git','test','browser','mobile','phone'],BA:['files','docs'],
-  Design:['files','browser'],Data:['files','python'],Video:['files','python','mathvideo'],Research:['files'],'Ban điều hành':['files','git'],'*':['files']};
+  Design:['files','browser'],Data:['files','python'],Video:['files','python','mathvideo'],Research:['files'],'Ban điều hành':['files','git'],
+  DevOps:['files','git','node','python','sys'],Hardware:['files','sys'],IT:['files','sys'],'*':['files']};
+// A team the user invented is not in the list above and would get the bare default. What the user called it — and the
+// role of whoever does the work — says what it does, so a hardware or infrastructure team reads the machine without
+// asking permission for every command. An explicit choice in the Máy cá nhân window always wins over this guess.
+const TEAM_GUESS=[[/\b(devops|infra|sysadmin|hardware|ha tang|phan cung|thiet bi|may tinh|he thong|server|van hanh|bao tri|ky thuat)\b/,['files','sys']]];
+const guessKits=text=>TEAM_GUESS.find(([re])=>re.test(plain(text)))?.[1];
 // never allowed, whatever the kits say
 const DENY_CMDS=['git push','git reset --hard','git clean','rm -rf','npm publish','gh repo delete','gh release create',
   'svn commit','svn ci','svn update','svn up','svn switch','svn revert','svn delete','svn rm','svn import','svn merge','svn lock','svn unlock'];
@@ -397,7 +410,15 @@ Quy tắc: không gỡ cài đặt app, không xóa dữ liệu app, không đ�
   // Engine to try first for an agent that may use both: the one that is signed in and not used up, Claude first
   const preferEngine=()=>engineReady('claude')&&!limitOf('claude')?'claude':engineReady('codex')&&!limitOf('codex')?'codex':'claude';
   const engineOf=agent=>{const es=enginesOf(aiOf(agent));return es.length>1?preferEngine():es[0]};
-  const kitsFor=team=>(config.teamKits||{})[team]??DEFAULT_TEAM_KITS[team]??DEFAULT_TEAM_KITS['*'];
+  // Default kits for every team in the office, the guess included, so the config window shows what actually applies
+  function defaultKitsNow(){
+    const out={...DEFAULT_TEAM_KITS},saved=readJson(AGENTS_FILE,null)||[];
+    const byTeam=new Map();
+    for(const a of [...saved,...temps])if(a?.team)byTeam.set(a.team,`${byTeam.get(a.team)||''} ${a.role||''} ${a.name||''}`);
+    for(const [team,hint] of byTeam){if(out[team])continue;const g=guessKits(`${team} ${hint}`);if(g)out[team]=g}
+    return out;
+  }
+  const kitsFor=(team,hint='')=>(config.teamKits||{})[team]??DEFAULT_TEAM_KITS[team]??guessKits(`${team} ${hint}`)??DEFAULT_TEAM_KITS['*'];
   // Bash rules for a task from its team's kits; read-only mode keeps only the commands that just look
   // Claude Code on Windows runs commands with a PowerShell tool instead of Bash when it finds no Git Bash: every
   // command rule is given for both, so a kit works whichever shell the machine has
@@ -405,7 +426,7 @@ Quy tắc: không gỡ cài đặt app, không xóa dữ liệu app, không đ�
   function kitRules(t){
     const write=t.mode==='acceptEdits',cmds=[];
     const rn=rnProject(t.cwd);
-    const kits=kitsFor(t.team||'').filter(k=>k!=='phone');if(phoneAllowed(t.agent,t.team))kits.push('phone');
+    const kits=kitsFor(t.team||'',`${t.role||''} ${t.name||''}`).filter(k=>k!=='phone');if(phoneAllowed(t.agent,t.team))kits.push('phone');
     for(const k of kits){const kit=TOOLKITS[k];if(!kit||kit.web||kit.write&&!write||k==='mobile'&&!rn)continue;cmds.push(...kit.cmds,...(write?kit.writeCmds||[]:[]))}
     const list=[...new Set(cmds)];
     return {cmds:list,allow:[...list.flatMap(shellRules),...(designOnly(t)?[`Edit(${designRel(t)})`]:[]),...(videoOnly(t)?[`Edit(${videoRel(t)}/**)`]:[])],deny:DENY_CMDS.flatMap(shellRules)};
@@ -1540,7 +1561,7 @@ ${(t.ownBrowser??pickBrowser(config.browser).own)?OWN_BROWSER_GUIDE:'Khi xong vi
       codex:{found:!!cb,path:cb,version:codexVersion,auth:ca,ready:!!(cb&&ca&&wd.writable)},
       engines:ENGINES,agentEngines:config.agentEngines,agentAI:config.agentAI||{},
       config:{workdir:config.workdir,mode:config.mode,modes:MODES,defaultWorkdir:DEFAULT_WORKDIR,browserVisible:config.browserVisible,
-        toolkits:Object.fromEntries(Object.entries(TOOLKITS).map(([k,v])=>[k,{short:v.short,label:v.label,write:!!v.write}])),teamKits:config.teamKits||{},defaultKits:DEFAULT_TEAM_KITS},
+        toolkits:Object.fromEntries(Object.entries(TOOLKITS).map(([k,v])=>[k,{short:v.short,label:v.label,write:!!v.write}])),teamKits:config.teamKits||{},defaultKits:defaultKitsNow()},
       browser:{mcp:!!MCP_CLI,channel:pickBrowser(config.browser).name,pick:config.browser||'auto',names:BROWSER_NAMES,ready:Object.fromEntries(Object.keys(BROWSER_NAMES).map(n=>[n,browserReady(n)])),firefox:ffInstall,own:pickBrowser(config.browser).own||null,extUrl:EXT_URL,extInstalled:{mychrome:extInstalled('chrome'),myedge:extInstalled('msedge')},extToken:!!config.extToken,sites:sites.filter(s=>!s.temp).map(siteView)},
       mobile:await mobileEnv().then(e=>({...e,summary:mobileSummary(e),project:rnProject(config.workdir),phone:config.phone||null,agents:config.agentPhone||{}})).catch(()=>null),
       remote:await remoteInfo(viewer),
